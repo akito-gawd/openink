@@ -1,23 +1,12 @@
 package io.github.parthkinkar.openink
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
-import androidx.compose.runtime.DisposableEffect
-import io.github.parthkinkar.openink.storage.DiskDispatcher
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
-import androidx.core.content.IntentCompat
-import io.github.parthkinkar.openink.ui.PdfOpenFlow
-import io.github.parthkinkar.openink.ui.PdfImportRequest
 import android.view.WindowManager
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,25 +14,66 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import io.github.parthkinkar.openink.ui.SplitEditor
+import androidx.compose.ui.Modifier
+import androidx.core.content.IntentCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import io.github.parthkinkar.openink.storage.DiskDispatcher
 import io.github.parthkinkar.openink.ui.LibraryScreen
-import io.github.parthkinkar.openink.ui.SettingsPanel
 import io.github.parthkinkar.openink.ui.LibrarySettingsScreen
-import io.github.parthkinkar.openink.ui.SettingsPage
 import io.github.parthkinkar.openink.ui.OpeninkTheme
+import io.github.parthkinkar.openink.ui.PdfImportRequest
+import io.github.parthkinkar.openink.ui.PdfOpenFlow
+import io.github.parthkinkar.openink.ui.SettingsPage
+import io.github.parthkinkar.openink.ui.SettingsPanel
+import io.github.parthkinkar.openink.ui.SplitEditor
 import io.github.parthkinkar.openink.ui.isDarkUi
+import kotlinx.coroutines.launch
+
+/** Opens a notebook in its own separate Android task/window (side-by-side split screen). */
+fun openNotebookInNewWindow(context: Context, notebookId: String) {
+    val intent = Intent(context, MainActivity::class.java).apply {
+        action = Intent.ACTION_VIEW
+        putExtra(MainActivity.EXTRA_OPEN_NOTEBOOK_ID, notebookId)
+        addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+        )
+    }
+    context.startActivity(intent)
+}
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_OPEN_NOTEBOOK_ID = "open_notebook_id"
+    }
+
     /** PDFs another app shared with us or asked us to open, waiting to be imported. */
     private var incomingPdfs by mutableStateOf<List<Uri>>(emptyList())
+
+    /** Notebook requested directly by a new-window / split-screen intent. */
+    private var requestedNotebookId by mutableStateOf<String?>(null)
+
+    private fun takeNotebookIntent(intent: Intent?) {
+        val id = intent?.getStringExtra(EXTRA_OPEN_NOTEBOOK_ID)
+        if (!id.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_OPEN_NOTEBOOK_ID)
+            requestedNotebookId = id
+        }
+    }
 
     private fun takePdfs(intent: Intent?) {
         val uris = when (intent?.action) {
@@ -103,6 +133,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        takeNotebookIntent(intent)
         takePdfs(intent)
         takeTaskIntent(intent)
     }
@@ -142,226 +173,4 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         PenButtonLog.motion(ev, "hover")
-        // To Android these touches are unknown, so they might come this way.
-        if (SamsungPenRules.isSamsung(ev.actionMasked)) return dispatchTouchEvent(ev)
-        if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER || ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE) samsungPen.hovering()
-        return super.dispatchGenericMotionEvent(ev)
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        PenButtonLog.key(event)
-        if (StylusButtons.handle(event)) return true
-        return super.dispatchKeyEvent(event)
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        io.github.parthkinkar.openink.canvas.MeshCheck.start()
-        PenButtonLog.init(this)
-        enableEdgeToEdge()
-        // Draw into the camera cutout area too, like full-screen reading/writing apps.
-        window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
-        enterFullScreen()
-        // Only on a fresh start: after a restart Android re-delivers the same intent.
-        if (savedInstanceState == null) { takePdfs(intent); takeTaskIntent(intent) }
-        setContent {
-            val app = application as OpeninkApp
-            val settings by app.settings.state.collectAsState()
-            // Colour palettes as the user edited them (pencil beside the swatches), for every screen.
-            val palettes = remember { io.github.parthkinkar.openink.ui.Palettes(app.settings) }
-            // Focus timer: "3 ×" on task rows, and the screen kept on while a timer runs (if set).
-            io.github.parthkinkar.openink.ui.FocusKeepScreenOn()
-            val focusCounts = io.github.parthkinkar.openink.ui.focusCounts()
-            androidx.compose.runtime.CompositionLocalProvider(
-                io.github.parthkinkar.openink.ui.LocalPalettes provides palettes,
-                io.github.parthkinkar.openink.ui.LocalFocusCounts provides focusCounts,
-            ) {
-            OpeninkTheme(dark = isDarkUi(settings.theme), black = settings.pureBlack) {
-                // The settings panel floats over whichever screen is open.
-                var showSettings by rememberSaveable { mutableStateOf(false) }
-                // The library's settings are a full-screen page with sub-pages (AI models).
-                var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
-                // Which category the full Settings opens at (null = the last one), and whether the
-                // full Settings shows over an open notebook (its own gear opens the panel instead).
-                var settingsAt by rememberSaveable { mutableStateOf<io.github.parthkinkar.openink.ui.SettingsCategory?>(null) }
-                var fullSettings by rememberSaveable { mutableStateOf(false) }
-                // Navigation: which folder the library shows, and which notebook (if any) is open.
-                // rememberSaveable keeps both if Android restarts the app in the background.
-                var folderId by rememberSaveable { mutableStateOf<String?>(null) }
-                var openNotebookId by rememberSaveable { mutableStateOf<String?>(null) }
-
-                // Tabs: every notebook opened gets one; the notebook used before this one stays ready.
-                val tabs by app.tabs.state.collectAsState()
-                val ready = remember { io.github.parthkinkar.openink.ui.ReadyNotebook(app) }
-                fun changeTabs(change: (io.github.parthkinkar.openink.storage.Tabs) -> io.github.parthkinkar.openink.storage.Tabs) {
-                    if (app.tabs.update(change)) app.appScope.launch(DiskDispatcher) { app.tabs.save() }
-                }
-                ready.next = { openNotebookId.takeIf { app.settings.state.value.notebookTabs } }
-                ready.hasTab = { id -> id in app.tabs.state.value.ids }
-                DisposableEffect(ready) {
-                    val trim = androidx.core.util.Consumer<Int> { level ->
-                        // Low on memory, or long in the background. (Leaving the app for a moment, UI_HIDDEN, is neither.)
-                        if (level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) ready.drop()
-                    }
-                    addOnTrimMemoryListener(trim)
-                    onDispose { removeOnTrimMemoryListener(trim); ready.drop() }
-                }
-                LaunchedEffect(openNotebookId, settings.notebookTabs) {
-                    val id = openNotebookId
-                    if (id == null || !settings.notebookTabs) ready.drop() else changeTabs { it.opened(id) }
-                }
-
-                // PDF import (library button or another app): import, then open the new notebook
-                // (or, when several notebooks were made, show them in the library).
-                var importRequest by remember { mutableStateOf<PdfImportRequest?>(null) }
-                // Library → New → Import folder: the picked folder, and the library folder it goes into.
-                var folderImport by remember { mutableStateOf<Pair<android.net.Uri, String?>?>(null) }
-                val shared = incomingPdfs
-                LaunchedEffect(shared) {
-                    if (shared.isNotEmpty()) {
-                        importRequest = PdfImportRequest(shared, folderId)
-                        incomingPdfs = emptyList()
-                    }
-                }
-
-                // From a task reminder: close what's open and show the Tasks page.
-                LaunchedEffect(openTasks) {
-                    if (openTasks) {
-                        openNotebookId = null
-                        showSettings = false
-                        folderId = null
-                        io.github.parthkinkar.openink.ui.TaskJump.openPage = io.github.parthkinkar.openink.ui.TaskViews.TODAY
-                        openTasks = false
-                    }
-                }
-
-                // A found feature: open the screen it's on (which lights it up).
-                val askedSetting = io.github.parthkinkar.openink.ui.FeatureJump.setting
-                LaunchedEffect(askedSetting) {
-                    val entry = io.github.parthkinkar.openink.ui.settingsSearchIndex().firstOrNull { it.id == askedSetting } ?: return@LaunchedEffect
-                    // Over a notebook its panel has most settings; the full page only for the others, or if it's open already.
-                    val full = showSettings && fullSettings || entry.category !in io.github.parthkinkar.openink.ui.InNotebookCategories
-                    showSettings = false // opened anew, so it takes the row
-                    androidx.compose.runtime.withFrameNanos { }
-                    settingsPage = SettingsPage.MAIN; settingsAt = entry.category
-                    fullSettings = openNotebookId != null && full; showSettings = true
-                }
-                val askedPage = io.github.parthkinkar.openink.ui.FeatureJump.libraryPage
-                LaunchedEffect(askedPage) {
-                    if (askedPage != null) { showSettings = false; fullSettings = false; openNotebookId = null }
-                }
-                val askedNotebook = io.github.parthkinkar.openink.ui.FeatureJump.notebook
-                LaunchedEffect(askedNotebook) {
-                    if (askedNotebook != null) {
-                        showSettings = false; fullSettings = false; openNotebookId = askedNotebook
-                        io.github.parthkinkar.openink.ui.FeatureJump.notebook = null
-                    }
-                }
-
-                val notebookId = openNotebookId
-                // Keeps the library's own saved state (page, search, tag filter, scroll spots) while
-                // a notebook is open, so closing it returns to the view the user left.
-                val libraryState = rememberSaveableStateHolder()
-                // The app-wide Surface gives all text the theme's colour (light text in dark mode).
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Box(Modifier.fillMaxSize()) {
-                    if (notebookId == null) {
-                        libraryState.SaveableStateProvider("library") {
-                            LibraryScreen(
-                                folderId = folderId,
-                                onOpenFolder = { folderId = it },
-                                onOpenNotebook = { openNotebookId = it },
-                                onOpenSettings = { settingsPage = SettingsPage.MAIN; settingsAt = null; showSettings = true },
-                                onImportPdfs = { uris, folder -> importRequest = PdfImportRequest(uris, folder) },
-                                onImportFolder = { tree, folder -> folderImport = tree to folder },
-                                onOpenSettingsAt = { settingsPage = SettingsPage.MAIN; settingsAt = it; showSettings = true },
-                            )
-                        }
-                    } else {
-                        val library by app.library.state.collectAsState()
-                        val shownTabs = if (settings.notebookTabs) tabs.opened(notebookId).ids.mapNotNull { library.notebook(it) } else emptyList()
-                        val splits by app.splitStates.changes.collectAsState()
-                        val beside = remember(shownTabs, splits, library) { io.github.parthkinkar.openink.ui.besideNames(shownTabs, library, app.splitStates) }
-                        io.github.parthkinkar.openink.ui.EditorWithTabs(
-                            shownTabs, notebookId, beside,
-                            onPick = { openNotebookId = it },
-                            onClose = { id ->
-                                if (id == openNotebookId) openNotebookId = tabs.opened(id).let { t -> t.closed(t.ids.filter { library.notebook(it) == null }) }.after(id)
-                                changeTabs { it.closed(listOf(id)) }
-                                ready.drop(id)
-                            },
-                            onCloseOthers = { id -> openNotebookId = id; changeTabs { it.opened(id).onlyKept(id) }; ready.drop() },
-                            onBeside = { ready.split?.showBeside(it) },
-                            onShowInLibrary = { io.github.parthkinkar.openink.ui.LibraryJump.show = it; openNotebookId = null },
-                            onMove = { id, to -> changeTabs { it.moved(id, to) } },
-                        ) {
-                        // key: switching notebooks (note picker) builds a fresh editor for the new one.
-                        key(notebookId) {
-                            SplitEditor(
-                                notebookId = notebookId,
-                                settings = settings,
-                                ready = ready,
-                                onClose = { io.github.parthkinkar.openink.ui.NoteJump.clear(); openNotebookId = null },
-                                onOpenSettings = { settingsPage = SettingsPage.MAIN; fullSettings = false; showSettings = true },
-                                onOpenNotebook = { openNotebookId = it },
-                                onOpenAiModels = {
-                                    settingsPage = SettingsPage.MAIN; settingsAt = io.github.parthkinkar.openink.ui.SettingsCategory.AI
-                                    fullSettings = true; showSettings = true
-                                },
-                                onOpenHandwritingSettings = {
-                                    settingsPage = SettingsPage.MAIN; settingsAt = io.github.parthkinkar.openink.ui.SettingsCategory.HANDWRITING
-                                    fullSettings = true; showSettings = true
-                                },
-                            )
-                        }
-                        }
-                    }
-                    importRequest?.let { request ->
-                        PdfOpenFlow(request) { result ->
-                            importRequest = null
-                            when {
-                                result == null -> {}
-                                result.openId != null -> openNotebookId = result.openId
-                                else -> {
-                                    openNotebookId = null
-                                    folderId = result.folderId
-                                }
-                            }
-                        }
-                    }
-                    folderImport?.let { (tree, into) ->
-                        io.github.parthkinkar.openink.ui.FolderImportFlow(tree, into) { made ->
-                            folderImport = null
-                            if (made != null) { openNotebookId = null; folderId = made }
-                        }
-                    }
-                    io.github.parthkinkar.openink.ui.SupportOnce(
-                        settings, app.settings,
-                        quiet = notebookId == null && !showSettings && importRequest == null && folderImport == null && incomingPdfs.isEmpty() && !openTasks,
-                    )
-                    io.github.parthkinkar.openink.ui.HoverNameHost()
-                    if (showSettings) {
-                        if (notebookId == null || fullSettings) {
-                            LibrarySettingsScreen(
-                                settings, app.settings, settingsPage,
-                                onPage = { settingsPage = it },
-                                onClose = { showSettings = false; fullSettings = false; settingsAt = null; settingsPage = SettingsPage.MAIN },
-                                initialCategory = settingsAt,
-                            )
-                        } else {
-                            SettingsPanel(
-                                settings, app.settings, onClose = { showSettings = false },
-                                onOpenAllSettings = { settingsAt = null; settingsPage = SettingsPage.MAIN; fullSettings = true },
-                            )
-                        }
-                    }
-                    io.github.parthkinkar.openink.ui.FocusStatsHost()
-                }
-                }
-            }
-            }
-        }
-    }
-}
+        
