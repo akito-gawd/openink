@@ -1,4 +1,4 @@
-package io.github.parthkinkar.openink.ui
+Package io.github.parthkinkar.openink.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -79,7 +79,7 @@ import java.time.format.DateTimeFormatter
 
 /**
  * ⋯ → Highlights & notes: every highlight, sticky note and bookmark of the open notebook in one
- * list (right side, like the Tasks panel). A tap shows the place on the page.
+ * list (right side, like the Tasks panel), plus a quick switch to the PDF Outline.
  */
 @Composable
 internal fun MarksPanel(
@@ -123,10 +123,11 @@ internal fun MarksPanel(
     var naming by remember { mutableStateOf<MarkRow?>(null) }
     var recolouring by remember { mutableStateOf<MarkRow?>(null) }
     var covered by remember { mutableStateOf(0) }
+    var showOutline by remember { mutableStateOf(false) }
     val edge = with(LocalDensity.current) { 6.dp.toPx() }
 
     fun jump(row: MarkRow) {
-        focusManager.clearFocus() // the keyboard would cover the place
+        focusManager.clearFocus()
         val box = row.entry.box
         if (box == null) paged?.run { showPlaceOnPage(pageList().indexOfFirst { it.id == row.regionKey }, null) }
         else surface.showMark(row.regionKey, box.toRect(), if (onLeft) covered + edge else 0f, if (onLeft) 0f else covered + edge)
@@ -143,24 +144,53 @@ internal fun MarksPanel(
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.primarySoft), contentAlignment = Alignment.Center) {
-                SymIcon(Sym.InkHighlighter, size = 22.dp, tint = c.onPrimarySoft)
+                SymIcon(if (showOutline) Sym.Checklist else Sym.InkHighlighter, size = 22.dp, tint = c.onPrimarySoft)
             }
-            Text("Highlights & notes", style = OiType.Section.copy(fontSize = OiType.Section.fontSize * 1.1f), color = c.text, maxLines = 1)
-            if (shown.isNotEmpty()) Text("${shown.size}", style = OiType.Count, color = c.textFaint)
+            Text(
+                if (showOutline) "Outline" else "Highlights & notes",
+                style = OiType.Section.copy(fontSize = OiType.Section.fontSize * 1.1f),
+                color = c.text,
+                maxLines = 1,
+            )
+            if (!showOutline && shown.isNotEmpty()) Text("${shown.size}", style = OiType.Count, color = c.textFaint)
             Spacer(Modifier.weight(1f))
-            Box {
-                OiIconButton(Sym.IosShare, "Copy or share the list", { shareMenu = true }, size = 40.dp, enabled = shown.isNotEmpty())
-                OiMenu(shareMenu, { shareMenu = false }) {
-                    val what = if (shown.size == entries.size) "The whole list" else "The ${shown.size} shown"
-                    val description = if (state.reading) "Still reading the text" else what
-                    fun summary() = MarkList.summary(title, shown, state.newest)
-                    OiMenuItem("Copy as text", Sym.ContentCopy, { shareMenu = false; copyText(context, title, summary()) }, description = description, enabled = !state.reading)
-                    OiMenuItem("Share as text", Sym.Share, { shareMenu = false; shareText(context, title, summary()) }, description = description, enabled = !state.reading)
+            if (paged != null) {
+                OiChip(
+                    label = if (showOutline) "Notes" else "Outline",
+                    selected = showOutline,
+                    onClick = { showOutline = !showOutline },
+                )
+            }
+            if (!showOutline) {
+                Box {
+                    OiIconButton(Sym.IosShare, "Copy or share the list", { shareMenu = true }, size = 40.dp, enabled = shown.isNotEmpty())
+                    OiMenu(shareMenu, { shareMenu = false }) {
+                        val what = if (shown.size == entries.size) "The whole list" else "The ${shown.size} shown"
+                        val description = if (state.reading) "Still reading the text" else what
+                        fun summary() = MarkList.summary(title, shown, state.newest)
+                        OiMenuItem("Copy as text", Sym.ContentCopy, { shareMenu = false; copyText(context, title, summary()) }, description = description, enabled = !state.reading)
+                        OiMenuItem("Share as text", Sym.Share, { shareMenu = false; shareText(context, title, summary()) }, description = description, enabled = !state.reading)
+                    }
                 }
             }
             OiIconButton(Sym.Close, "Close", onClose, size = 40.dp)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.outline))
+
+        if (showOutline && paged != null) {
+            OutlineList(
+                canvas = paged,
+                outline = remember(paged, tick) { runCatching { paged.pdfOutline() }.getOrDefault(emptyList()) },
+                pages = remember(paged, tick) { paged.pageList() },
+                onOpen = { page, y ->
+                    focusManager.clearFocus()
+                    paged.showPlaceOnPage(page, y)
+                    onClose()
+                },
+            )
+            return@Column
+        }
+
         if (entries.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OiSearchField(state.query, { state.query = it }, "Search in this list", Modifier.fillMaxWidth())
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
