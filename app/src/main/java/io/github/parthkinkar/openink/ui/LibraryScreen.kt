@@ -357,3 +357,39 @@ fun LibraryScreen(
                 LibrarySidebar(
                     page = if (tagged) null else navPage,
                     folderCount
+                LibrarySidebar(
+                    page = if (tagged) null else navPage,
+                    folderCount = topFolderCount,
+                    notebookCount = state.notebooks.size,
+                    favouriteCount = state.notebooks.count { it.favorite },
+                    taskCount = taskState.openCount,
+                    tags = state.tags,
+                    tagCounts = state.tagCounts,
+                    selectedTags = selectedTags,
+                    onPage = ::goPage,
+                    onTag = { id ->
+                        tagFilter = if (id in tagFilter) tagFilter - id else tagFilter + id
+                        if (folderId != null) onOpenFolder(null)
+                    },
+                    onManageTags = { dialog = DialogState.ManageTags },
+                    onCollapse = { app.settings.setSidebarCollapsed(true) },
+                    onSettings = onOpenSettings,
+                    newButton = {
+                        Box {
+                            OiButton("New", { newMenu = true }, sym = Sym.Add)
+                            OiMenu(newMenu, { newMenu = false }) { newMenuContent() }
+                        }
+                    },
+                )
+              } }
+            }
+            Box(Modifier.weight(1f).fillMaxSize().statusBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
+                Text(
+                    text = folder?.name ?: page.label,
+                    style = OiType.Section,
+                    color = c.text,
+                )
+            }
+        }
+    }
+}
