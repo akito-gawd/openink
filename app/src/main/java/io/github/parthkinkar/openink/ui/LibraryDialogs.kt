@@ -34,6 +34,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +94,7 @@ internal fun NewMenuItems(onNotebook: () -> Unit, onCanvas: () -> Unit, onPdf: (
 @Composable
 internal fun ItemMenuButton(state: LibraryRepository.State, library: LibraryRepository, target: Target, onAction: (DialogState) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val folder = target is Target.FolderItem
     Box {
         OiIconButton(
@@ -127,6 +129,10 @@ internal fun ItemMenuButton(state: LibraryRepository.State, library: LibraryRepo
                 is Target.NotebookItem -> {
                     val fav = target.notebook.favorite
                     OiMenuItem(if (fav) "Remove from favourites" else "Add to favourites", Sym.Star, { open = false; library.setFavorite(target.id, !fav) }, iconTint = OiAccent.Star)
+                    OiMenuItem("Open in new window", Sym.AllOut, {
+                        open = false
+                        io.github.parthkinkar.openink.openNotebookInNewWindow(context, target.id)
+                    })
                 }
             }
             OiMenuItem("Tags…", Sym.Sell, { act(DialogState.Tags(target)) })
@@ -169,287 +175,4 @@ private fun Color.luminanceLight() = (0.299f * red + 0.587f * green + 0.114f * b
 
 /** Folder pill ("University ▾") with a menu of every folder: where something new goes. */
 @Composable
-internal fun FolderPicker(state: LibraryRepository.State, folderId: String?, label: String = "Save in", onPick: (String?) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val folder = state.folder(folderId)
-    Box {
-        OiPill({ open = true }, height = 36.dp, padding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp)) {
-            if (folder == null) SymIcon(Sym.Home, size = 18.dp)
-            else SymIcon(Sym.Folder, size = 18.dp, tint = folderIconColor(state.folderColor(folder)), filled = true)
-            Text(folder?.name ?: "Library (no folder)", style = OiType.Label.copy(fontSize = OiType.Count.fontSize * 1.07f), color = Oi.colors.text, maxLines = 1)
-            SymIcon(Sym.ExpandMore, size = 18.dp)
-        }
-        OiMenu(open, { open = false }, width = 300.dp) {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                OiMenuLabel(label)
-                OiMenuItem("Library (no folder)", Sym.Home, { open = false; onPick(null) }, selected = folderId == null)
-                if (state.folders.isNotEmpty()) OiMenuDivider()
-                folderTree(state).forEach { (f, depth) ->
-                    Row(Modifier.padding(start = (depth * 18).dp)) {
-                        OiMenuItem(f.name, Sym.Folder, { open = false; onPick(f.id) }, selected = f.id == folderId, iconTint = folderIconColor(state.folderColor(f)))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Every folder, depth-first (subfolders under their parent), with its depth from 0. */
-internal fun folderTree(state: LibraryRepository.State): List<Pair<Folder, Int>> = buildList {
-    fun walk(parentId: String?, depth: Int) {
-        for (f in state.foldersIn(parentId)) {
-            add(f to depth)
-            walk(f.id, depth + 1)
-        }
-    }
-    walk(null, 0)
-}
-
-/** New notebook: name, pages or canvas, layout (opens the template library), last templates, folder. */
-@Composable
-internal fun NewNotebookDialog2(
-    state: LibraryRepository.State,
-    initialFolderId: String?,
-    initialKind: NotebookKind,
-    initialStyle: (NotebookKind) -> PageStyle,
-    onCreate: (String, PageStyle, NotebookKind, String?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val initialName = "Untitled notebook"
-    var name by remember { mutableStateOf(TextFieldValue(initialName, TextRange(0, initialName.length))) }
-    var kind by remember { mutableStateOf(initialKind) }
-    val templates = (androidx.compose.ui.platform.LocalContext.current.applicationContext as io.github.parthkinkar.openink.OpeninkApp).templates
-    var styles by remember {
-        // The own template used last may have been deleted since.
-        mutableStateOf(NotebookKind.entries.associateWith { k -> initialStyle(k).let { s -> if (templates.state.value.get(s.own)?.let(templates::ready) == true) s else s.withoutOwn() } })
-    }
-    var folderId by remember { mutableStateOf(initialFolderId) }
-    var adjusting by remember { mutableStateOf(false) }
-    val style = styles.getValue(kind)
-    val isCanvas = kind == NotebookKind.CANVAS
-    fun setStyle(s: PageStyle) { styles = styles + (kind to s) }
-    val c = Oi.colors
-    if (adjusting) {
-        PageStyleEditor(
-            initial = style, forCanvas = isCanvas,
-            title = if (isCanvas) "Canvas layout" else "Page layout",
-            applyLabel = "Done",
-            onApply = { s, _ -> setStyle(s) },
-            onClose = { adjusting = false },
-        )
-        return
-    }
-    val focus = remember { FocusRequester() }
-    val create = { if (name.text.isNotBlank()) onCreate(name.text.trim(), style, kind, folderId) }
-    OiDialog(onDismiss, width = 480.dp) {
-        OiDialogTitle("New notebook")
-        OiTextField(name, { name = it }, focusRequester = focus, onDone = create)
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        // Pages | Infinite canvas
-        Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(c.field).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(NotebookKind.PAGES to (Sym.Description to "Pages"), NotebookKind.CANVAS to (Sym.AllOut to "Infinite canvas")).forEach { (k, look) ->
-                val on = k == kind
-                Row(
-                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(20.dp)).background(if (on) c.primarySoft else Color.Transparent).clickable { kind = k },
-                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SymIcon(look.first, size = 20.dp, tint = if (on) c.onPrimarySoft else c.textMuted, filled = on)
-                    Spacer(Modifier.width(8.dp))
-                    Text(look.second, style = if (on) OiType.Button else OiType.Label.copy(fontSize = OiType.Button.fontSize), color = if (on) c.onPrimarySoft else c.text)
-                }
-            }
-        }
-        // The layout in words → template library
-        Row(
-            Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(12.dp)).clickable { adjusting = true },
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(if (isCanvas) "Background" else "Page layout", style = OiType.Body, color = c.textMuted)
-            Text(templates.state.value.get(style.own)?.name ?: newLayoutSummary(style, isCanvas), style = OiType.LabelStrong, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            SymIcon(Sym.ChevronRight)
-        }
-        QuickTemplates(style, isCanvas, onPick = { setStyle(it) }, onAll = { adjusting = true })
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Save in", style = OiType.Body, color = c.textMuted)
-            FolderPicker(state, folderId) { folderId = it }
-        }
-        OiDialogActions {
-            OiButton("Cancel", onDismiss, kind = OiButtonKind.Text)
-            OiButton("Create", create, enabled = name.text.isNotBlank())
-        }
-    }
-}
-
-private fun newLayoutSummary(style: PageStyle, canvas: Boolean): String = buildList {
-    if (!canvas) add("${style.sizeLabel} ${if (style.width > style.height) "landscape" else "portrait"}")
-    add(paperColorName(style.paperArgb))
-    add(style.template.label)
-}.joinToString(" · ")
-
-/** New folder: name, colour, parent folder. */
-@Composable
-internal fun NewFolderDialog2(
-    state: LibraryRepository.State,
-    initialParentId: String?,
-    onCreate: (name: String, colorArgb: Int?, parentId: String?) -> Unit,
-    onPickCustomColour: ((Int?) -> Unit) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val initialName = "New folder"
-    var name by remember { mutableStateOf(TextFieldValue(initialName, TextRange(0, initialName.length))) }
-    var colour by remember { mutableStateOf<Int?>(null) } // null = default blue
-    var parent by remember { mutableStateOf(initialParentId) }
-    val focus = remember { FocusRequester() }
-    val shown = colour?.let { Color(it) } ?: FolderColors[0]
-    val create = { if (name.text.isNotBlank()) onCreate(name.text.trim(), colour, parent) }
-    OiDialog(onDismiss, width = 440.dp) {
-        OiDialogTitle("New folder")
-        OiTextField(name, { name = it }, focusRequester = focus, onDone = create, leading = { SymIcon(Sym.Folder, size = 24.dp, tint = folderIconColor(shown), filled = true) })
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Colour", style = OiType.Body, color = Oi.colors.textMuted, modifier = Modifier.weight(1f))
-            FolderColors.forEachIndexed { i, col ->
-                SwatchDot(col, shown.toArgb() == col.toArgb(), 28.dp) { colour = if (i == 0) null else col.toArgb() }
-            }
-            WheelDot(28.dp) { onPickCustomColour { colour = it } }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Inside", style = OiType.Body, color = Oi.colors.textMuted)
-            FolderPicker(state, parent, label = "Inside") { parent = it }
-        }
-        OiDialogActions {
-            OiButton("Cancel", onDismiss, kind = OiButtonKind.Text)
-            OiButton("Create", create, enabled = name.text.isNotBlank())
-        }
-    }
-}
-
-/** Rename a folder or notebook (the name starts selected). */
-@Composable
-internal fun RenameDialog2(
-    title: String, initial: String, onRename: (String) -> Unit, onDismiss: () -> Unit,
-    confirmLabel: String = "Rename", leading: (@Composable () -> Unit)? = null,
-) {
-    var name by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
-    val focus = remember { FocusRequester() }
-    val done = { if (name.text.isNotBlank()) onRename(name.text.trim()) }
-    OiDialog(onDismiss, width = 440.dp) {
-        OiDialogTitle(title)
-        OiTextField(name, { name = it }, leading = leading, focusRequester = focus, onDone = done)
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        OiDialogActions {
-            OiButton("Cancel", onDismiss, kind = OiButtonKind.Text)
-            OiButton(confirmLabel, done, enabled = name.text.isNotBlank())
-        }
-    }
-}
-
-/** Red-icon confirmation for deleting. */
-@Composable
-internal fun DeleteDialog2(title: String, message: String, onDelete: () -> Unit, onDismiss: () -> Unit) {
-    val c = Oi.colors
-    OiDialog(onDismiss, width = 440.dp) {
-        Box(Modifier.size(48.dp).clip(CircleShape).background(Color(0x2EF0616D)), contentAlignment = Alignment.Center) {
-            SymIcon(Sym.Delete, size = 24.dp, tint = c.danger)
-        }
-        Text(title, style = OiType.DialogTitle, color = c.text)
-        Text(message, style = OiType.Body.copy(lineHeight = OiType.Body.fontSize * 1.5f), color = c.textMuted)
-        OiDialogActions {
-            OiButton("Cancel", onDismiss, kind = OiButtonKind.Text)
-            OiButton("Delete", onDelete, kind = OiButtonKind.Danger)
-        }
-    }
-}
-
-/**
- * Move to: the folder tree (subfolders fold under a chevron). The folder the items are in now is
- * greyed ("Here now"); [excluded] folders (a folder being moved and its insides) can't be picked.
- */
-@Composable
-internal fun MoveDialog2(
-    title: String,
-    state: LibraryRepository.State,
-    library: LibraryRepository,
-    currentFolderId: String?,
-    excluded: Set<String>,
-    topLevelEnabled: Boolean,
-    onMove: (String?) -> Unit,
-    onDismiss: () -> Unit,
-    /** False when the items come from different places, so no row is "Here now". */
-    knownHere: Boolean = true,
-) {
-    val c = Oi.colors
-    // Open on the way to the current folder.
-    var open by remember { mutableStateOf(state.pathTo(currentFolderId).map { it.id }.toSet()) }
-    var picked by remember { mutableStateOf<String?>("") } // "" = nothing picked yet; null = Library
-    var naming by remember { mutableStateOf(false) }
-    val rows = remember(state, open) {
-        buildList {
-            fun walk(parentId: String?, depth: Int) {
-                for (f in state.foldersIn(parentId)) {
-                    add(f to depth)
-                    if (f.id in open) walk(f.id, depth + 1)
-                }
-            }
-            walk(null, 0)
-        }
-    }
-    OiDialog(onDismiss, width = 460.dp) {
-        OiDialogTitle(title, "Pick a folder")
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.bg).padding(6.dp)) {
-            MoveRow(null, Sym.Home, null, "Library (no folder)", 0, picked == null, enabled = topLevelEnabled, hereNow = knownHere && currentFolderId == null, hasChildren = false, isOpen = false, onToggle = {}) { picked = null }
-            LazyColumn(Modifier.heightIn(max = 330.dp)) {
-                items(rows, key = { it.first.id }) { (f, depth) ->
-                    val enabled = f.id !in excluded && !(knownHere && f.id == currentFolderId)
-                    MoveRow(
-                        f.id, Sym.Folder, folderIconColor(state.folderColor(f)), f.name, depth, picked == f.id,
-                        enabled = enabled, hereNow = knownHere && f.id == currentFolderId,
-                        hasChildren = state.foldersIn(f.id).isNotEmpty(), isOpen = f.id in open,
-                        onToggle = { open = if (f.id in open) open - f.id else open + f.id },
-                    ) { picked = f.id }
-                }
-            }
-        }
-        OiDialogActions(start = { OiButton("New folder", { naming = true }, kind = OiButtonKind.Text, sym = Sym.CreateNewFolder) }) {
-            OiButton("Cancel", onDismiss, kind = OiButtonKind.Text)
-            OiButton("Move here", { onMove(picked) }, enabled = picked != "")
-        }
-    }
-    if (naming) {
-        val parent = picked.takeIf { it != "" }
-        RenameDialog2("New folder in ${state.folder(parent)?.name ?: "Library"}", "New folder", { name ->
-            val f = library.createFolder(name, parent)
-            open = open + listOfNotNull(parent)
-            picked = f.id
-            naming = false
-        }, { naming = false }, confirmLabel = "Create", leading = {
-            SymIcon(Sym.Folder, size = 22.dp, tint = folderIconColor(FolderColors[0]), filled = true)
-        })
-    }
-}
-
-@Composable
-private fun MoveRow(
-    id: String?, sym: String, tint: Color?, name: String, depth: Int, picked: Boolean,
-    enabled: Boolean, hereNow: Boolean, hasChildren: Boolean, isOpen: Boolean, onToggle: () -> Unit, onPick: () -> Unit,
-) {
-    val c = Oi.colors
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (picked) c.primarySoft else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onPick)
-            .padding(start = (12 + depth * 22).dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        val alpha = if (enabled || picked) 1f else 0.45f
-        if (id != null) {
-            Box(Modifier.size(24.dp).clip(CircleShape).clickable(enabled = hasChildren, onClick = onToggle), contentAlignment = Alignment.Center) {
-                if (hasChildren) SymIcon(if (isOpen) Sym.ExpandMore else Sym.ChevronRight, size = 18.dp, tint = c.textFaint)
-            }
-        }
-        SymIcon(sym, size = 20.dp, tint = (tint ?: c.textMuted).copy(alpha = alpha), filled = id != null)
-        Text(name, style = if (picked) OiType.Button else OiType.Label.copy(fontSize = OiType.Button.fontSize), color = (if (picked) c.onPrimarySoft else c.text).copy(alpha = alpha), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (hereNow) Text("Here now", style = OiType.Meta, color = c.textMuted.copy(alpha = alpha))
-        if (picked) SymIcon(Sym.Check, size = 20.dp, tint = c.onPrimarySoft)
-    }
-}
+internal fun Folder
